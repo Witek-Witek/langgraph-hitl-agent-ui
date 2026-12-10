@@ -1,10 +1,9 @@
 import { createParser } from "eventsource-parser";
 import { ConflictError } from "./client";
 import { authFetch } from "./auth";
+import { parseEvent, TERMINAL } from "../schemas/events";
 
 const API = import.meta.env.VITE_API_URL;
-
-const TERMINAL_EVENTS = new Set(["done", "gate", "error"]);
 
 export async function streamRun({ path, body, signal, onEvent, onOpen }) {
   const res = await authFetch(`${API}${path}`, {
@@ -33,18 +32,18 @@ export async function streamRun({ path, body, signal, onEvent, onOpen }) {
   const parser = createParser({
     onEvent(evt) {
       const type = evt.event || "message";
-      if (TERMINAL_EVENTS.has(type)) terminated = true;
-
       let data = {};
       if (evt.data) {
-        try {
-          data = JSON.parse(evt.data);
-        } catch {
-          onEvent({ type: "__malformed__", data: { raw: evt.data, event: type } });
-          return;
-        }
+        try { data = JSON.parse(evt.data); }
+        catch { onEvent({ type: "__malformed__", data: { event: type } }); return; }
       }
-      onEvent({ type, data });
+      const parsed = parseEvent(type, data);
+      if (!parsed.success) {
+        onEvent({ type: "__invalid__", data: { event: type, issues: parsed.error.issues.length } });
+        return;
+      }
+      if (TERMINAL.has(type)) terminated = true;
+      onEvent({ type, id: evt.id ? Number(evt.id) : null, data: parsed.data });
     },
     onError() {
       onEvent({ type: "__malformed__", data: {} });

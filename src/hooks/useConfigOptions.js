@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { getOptions } from "../api/client";
 
-export const CLIENT_CONTRACT = "10.0";
+export const CLIENT_CONTRACT = "2.0";
 
 export function useConfigOptions() {
   const [options, setOptions] = useState(null);
