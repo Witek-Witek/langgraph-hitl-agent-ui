@@ -164,7 +164,7 @@ function AgentApp({ session, onSignOut }) {
           contractErrors={s.contractErrors}
           threadId={currentId}
           onFinish={s.finish}
-          mismatch={mismatch}
+          mismatch={mismatch ?? s.contractMismatch}
         />
       </footer>
     </div>

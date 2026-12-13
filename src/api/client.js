@@ -3,10 +3,11 @@ import { authFetch } from "./auth";
 const API = import.meta.env.VITE_API_URL;
 
 export class ConflictError extends Error {
-  constructor(detail) {
-    super(detail || "Operacja niezgodna ze stanem wątku.");
+  constructor(detail, activeRunId = null) {
+    super(detail || "Operation conflicts with the thread state.");
     this.name = "ConflictError";
     this.detail = detail;
+    this.activeRunId = activeRunId;
   }
 }
 
@@ -19,7 +20,7 @@ async function request(path, { method = "GET", body } = {}) {
   const res = await authFetch(`${API}${path}`, init);
   if (res.status === 409) {
     const b = await res.json().catch(() => ({}));
-    throw new ConflictError(b.detail);
+    throw new ConflictError(b.detail, b.active_run_id ?? null);
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   if (res.status === 204) return null;
@@ -56,3 +57,7 @@ export const renameThread = async (id, label) =>
   toThread(await request(`/threads/${encodeURIComponent(id)}`, { method: "PATCH", body: { label } }));
 export const deleteThread = (id) =>
   request(`/threads/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+
+export const startRun = async (path, body) => (await request(path, { method: "POST", body })).run_id;
+export const cancelRun = (runId) => request(`/runs/${encodeURIComponent(runId)}/cancel`, { method: "POST" });

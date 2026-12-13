@@ -1,31 +1,19 @@
 import { createParser } from "eventsource-parser";
-import { ConflictError } from "./client";
 import { authFetch } from "./auth";
 import { parseEvent, TERMINAL } from "../schemas/events";
 
 const API = import.meta.env.VITE_API_URL;
 
-export async function streamRun({ path, body, signal, onEvent, onOpen }) {
-  const res = await authFetch(`${API}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : null,
-    signal,
-  });
-
-  if (res.status === 409) {
-    const detail = await res.json().catch(() => ({}));
-    throw new ConflictError(detail.detail);
-  }
+/** Follow a run's event stream. Returns { terminated }; never retries itself. */
+export async function followRun({ runId, lastEventId = 0, signal, onEvent }) {
+  const headers = lastEventId > 0 ? { "Last-Event-ID": String(lastEventId) } : {};
+  const res = await authFetch(`${API}/runs/${encodeURIComponent(runId)}/stream`, { headers, signal });
   if (!res.ok) {
-    let detail = "";
-    try { detail = JSON.stringify((await res.json()).detail); } catch { /* nie-JSON */ }
-    const msg = `HTTP ${res.status}${detail ? ` — ${detail}` : ""}`;
-    throw new Error(msg)
+    const err = new Error(`HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
   }
-
-  if (!res.body) throw new Error("Odpowiedź bez strumienia.");
-  onOpen?.();
+  if (!res.body) throw new Error("Response has no stream.");
 
   let terminated = false;
 
@@ -62,6 +50,5 @@ export async function streamRun({ path, body, signal, onEvent, onOpen }) {
     parser.feed(decoder.decode());
     reader.releaseLock();
   }
-
-  if (!terminated) onEvent({ type: "__truncated__", data: {} });
+  return { terminated };
 }

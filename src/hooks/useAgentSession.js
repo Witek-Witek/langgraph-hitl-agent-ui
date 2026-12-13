@@ -1,6 +1,7 @@
 import { useCallback, useEffect,  useRef, useState } from "react";
-import { ConflictError, getThreadState, getHistory } from "../api/client";
-import { streamRun } from "../api/stream";
+import { ConflictError, getThreadState, getHistory, startRun, cancelRun } from "../api/client";
+import { followRun } from "../api/stream";
+import { CONTRACT_VERSION, TERMINAL } from "../schemas/events";
 
 
 const newId = () => crypto.randomUUID();
@@ -14,6 +15,14 @@ const ALLOWED = {
   pending_execution: new Set(["finish"]),
 };
 export const can = (status, action) => ALLOWED[status]?.has(action) ?? false;
+
+
+const MAX_RECONNECTS = 6;
+const backoff = (attempt) => Math.min(500 * 2 ** (attempt - 1), 8000) + Math.random() * 250;
+const sleep = (ms, signal) => new Promise((resolve) => {
+  const t = setTimeout(resolve, ms);
+  signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+});
 
 
   function rebuildHistory(raw) {
@@ -53,10 +62,12 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
   const [contractErrors, setContractErrors] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [lastEventAt, setLastEventAt] = useState(null);
+  const [contractMismatch, setContractMismatch] = useState(null);
   const abortRef = useRef(null);
   const busyRef = useRef(false);
   const toolsRef = useRef([]);
   const ctxRef = useRef(ctx);
+  const runIdRef = useRef(null);
 
   ctxRef.current = ctx; 
 
@@ -116,7 +127,12 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
       case "done":  snapshotTools(aiMsgId); setStatus("idle"); break;
       case "error": setError(data.error ?? "nieznany błąd"); setStatus("error"); break;
       case "heartbeat": break;
-      case "__truncated__": setError("Strumień urwany bez zakończenia."); setStatus("error"); break;         
+      case "hello":
+        if (data.contract_version !== CONTRACT_VERSION) setContractMismatch(data.contract_version);
+        break;
+      case "cancelled":
+      case "interrupted":
+        snapshotTools(aiMsgId); setStatus("idle"); break;      // real thread state is refreshed after
       case "tool_start":
         updateTools((prev) => [
           ...prev,
@@ -176,7 +192,40 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
   );
 
 
-  const runStream = useCallback(
+    /** Follow a run until a terminal event; reconnect with Last-Event-ID; dedup by seq. */
+  const attach = useCallback(async (runId, aiMsgId, signal) => {
+    let last = 0;
+    let attempt = 0;
+    while (!signal.aborted) {
+      let terminal = null;
+      try {
+        await followRun({
+          runId, lastEventId: last, signal,
+          onEvent: (evt) => {
+            if (evt.id != null) {
+              if (evt.id <= last) return;          // duplicate from replay/live overlap
+              last = evt.id;
+            }
+            attempt = 0;                           // progress resets the backoff
+            if (TERMINAL.has(evt.type)) terminal = evt.type;
+            handleEvent(evt, aiMsgId);
+          },
+        });
+      } catch (e) {
+        if (e.name === "AbortError") return null;
+        if (e.status === 401 || e.status === 404) throw e;   // not retryable
+      }
+      if (terminal) return terminal;
+      if (++attempt > MAX_RECONNECTS) {
+        throw new Error("Connection lost. The run continues on the server — reopen the thread.");
+      }
+      await sleep(backoff(attempt), signal);
+    }
+    return null;
+  }, [handleEvent]);
+
+
+  const runOperation = useCallback(
     async ({ path, body, userMsg }) => {
       if (busyRef.current) return;
       busyRef.current = true;
@@ -184,30 +233,36 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
       const aiMsg = { id: newId(), role: "ai", content: "" };
       setMessages((prev) => [...prev, ...(userMsg ? [userMsg] : []), aiMsg]);
       setError(null);
-      setGate(null);  
+      setGate(null);
       setStatus("streaming");
       setLastEventAt(Date.now());
 
       const controller = new AbortController();
       abortRef.current = controller;
-
-      let opened = false;
+      let accepted = false;
+      let terminal = null;
 
       try {
-        await streamRun({
-          path,
-          body: { ...body, ...ctxRef.current },
-          signal: controller.signal,
-          onOpen: () => { opened = true; },
-          onEvent: (evt) => handleEvent(evt, aiMsg.id),
-        });
+        let runId;
+        try {
+          runId = await startRun(path, { ...body, ...ctxRef.current });
+        } catch (e) {
+          if (!(e instanceof ConflictError && e.activeRunId)) throw e;
+          // Another tab started a run on this thread: our message was not accepted; join theirs.
+          if (userMsg) setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+          runId = e.activeRunId;
+        }
+        accepted = true;
+        runIdRef.current = runId;
+        terminal = await attach(runId, aiMsg.id, controller.signal);
       } catch (e) {
-        if (!opened) {
-        const ids = [userMsg?.id, aiMsg.id].filter(Boolean);
-        setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
+        if (!accepted) {
+          const ids = [userMsg?.id, aiMsg.id].filter(Boolean);
+          setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
         }
         await handleStreamError(e);
       } finally {
+        runIdRef.current = null;
         abortRef.current = null;
         busyRef.current = false;
         updateTools((prev) =>
@@ -215,50 +270,54 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
         );
         refreshSnapshots();
         setMessages((prev) =>
-          prev.filter(
-            (m) => !(m.id === aiMsg.id && !m.content.trim() && !m.toolHistory?.length)
-          )   // pusty placeholder, ale tylko gdy nie niesie śladu narzędzi
+          prev.filter((m) => !(m.id === aiMsg.id && !m.content.trim() && !m.toolHistory?.length))
         );
       }
+      if (terminal === "cancelled" || terminal === "interrupted") {
+        await refreshState().catch(() => {});          // e.g. pending_execution → "Dokończ"
+      }
     },
-    [handleEvent, handleStreamError, updateTools, refreshSnapshots]
+    [attach, handleStreamError, updateTools, refreshSnapshots, refreshState]
   );
 
 
   const send = useCallback(
     (text) => {
-      if (!threadId ||!can(status, "send") || !text.trim()) return;  // było: if (status !== "idle" || !text.trim()) return;
+      if (!threadId ||!can(status, "send") || !text.trim()) return; 
       setTools([]);
       toolsRef.current = [];
-      return runStream({
-        path: "/chat/stream",
+      return runOperation({
+        path: "/chat", 
         body: { thread_id: threadId, message: text },
         userMsg: { id: newId(), role: "human", content: text },
       });
     },
-    [status, threadId, runStream]
+    [status, threadId, runOperation]
   );
 
 
   const decide = useCallback(
     (action, note) => {
       if (!can(status, "decide")) return;  //było: if (status !== "waiting_gate") return;
-      return runStream({
+      return runOperation({
         path: `/threads/${encodeURIComponent(threadId)}/resume`,
         body: { action, note: note || null },
       });
     },
-    [status, threadId, runStream]
+    [status, threadId, runOperation]
   );  
   
   
   const finish = useCallback(() => {
     if (!can(status, "finish")) return;
-    return runStream({ path: `/threads/${encodeURIComponent(threadId)}/finish` });
-  }, [status, threadId, runStream]);
+    return runOperation({ path: `/threads/${encodeURIComponent(threadId)}/finish` });
+  }, [status, threadId, runOperation]);
 
 
-  const abort = useCallback(() => abortRef.current?.abort(), []);
+  const abort = useCallback(() => {
+    const runId = runIdRef.current;
+    if (runId) cancelRun(runId).catch(() => {});      // the stream will deliver `cancelled`
+  }, []);
 
 
   const openThread = useCallback(async () => {
