@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAgentSession, can } from "./hooks/useAgentSession";
 import { MessageList } from "./components/MessageList";
 import { Composer } from "./components/Composer";
@@ -57,26 +57,25 @@ function AgentApp({ session, onSignOut }) {
   const mainRef = useRef(null);
   const stickRef = useRef(true);          // czy trzymać się dołu
 
-
-  const s = useAgentSession(currentId, settings);
   const { options, mismatch } = useConfigOptions();
+
+  // A key from localStorage may no longer exist in the server catalog → fall back to "".
+  const effective = useMemo(() => {
+    if (!options) return settings;
+    const ok = (list = [], v) => !v || list.some((x) => x.key === v);
+    return {
+      profile: ok(options.profiles, settings.profile) ? settings.profile : "",
+      persona: ok(options.personas, settings.persona) ? settings.persona : "",
+    };
+  }, [options, settings]);
+
+  const s = useAgentSession(currentId, effective);
 
   const updateSettings = (patch) => {
     const next = { ...settings, ...patch };
     setSettings(next);
     try { localStorage.setItem("agent.settings", JSON.stringify(next)); } catch { /* wygoda, nie wymóg */ }
   };
-
-
-  // Klucz z localStorage może już nie istnieć w katalogu serwera → 422 przy pierwszym send.
-  useEffect(() => {
-    if (!options) return;
-    const ok = (list = [], v) => !v || list.some((x) => x.key === v);
-    const p = ok(options.profiles, settings.profile) ? settings.profile : "";
-    const s2 = ok(options.personas, settings.persona) ? settings.persona : "";
-    if (p !== settings.profile || s2 !== settings.persona) updateSettings({ profile: p, persona: s2 });
-  }, [options]);   // eslint-disable-line react-hooks/exhaustive-deps
-
 
   useEffect(() => {
     const el = mainRef.current;
@@ -107,21 +106,6 @@ function AgentApp({ session, onSignOut }) {
   }, [s.gate]);
 
 
-  // const newThread = () => {
-  //   const t = { id: crypto.randomUUID(), label: `Wątek ${threads.length + 1}` };
-  //   const next = [t, ...threads];
-  //   setThreads(next);
-  //   saveThreads(next);
-  //   setCurrentId(t.id);
-  // };
-
-  // const mainRef = useRef(null);
-
-  // useEffect(() => {
-  //   const el = mainRef.current;
-  //   el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  // }, [s.messages, s.gate]);
-
   const turnInProgress = s.status === "streaming" || s.status === "waiting_gate";
 
 
@@ -139,7 +123,7 @@ function AgentApp({ session, onSignOut }) {
         )}
         <SettingsPanel 
           options={options} 
-          {...settings} 
+          {...effective} 
           onChange={updateSettings}
           disabled={turnInProgress} 
         />

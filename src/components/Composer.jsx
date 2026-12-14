@@ -11,11 +11,12 @@ export function Composer({ status, onSend, onAbort }) {
   const [text, setText] = useState("");
   const enabled = can(status, "send");
 
-  const submit = () => {
-    console.log("submit:", { status, enabled, text });  // LOGI do usunięcia
+  const submit = async () => {
     if (!enabled || !text.trim()) return;
-    onSend(text);
+    const draft = text;
     setText("");
+    const accepted = await onSend(draft);
+    if (accepted === false) setText((current) => current || draft);
   };
 
   return (

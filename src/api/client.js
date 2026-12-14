@@ -3,11 +3,12 @@ import { authFetch } from "./auth";
 const API = import.meta.env.VITE_API_URL;
 
 export class ConflictError extends Error {
-  constructor(detail, activeRunId = null) {
+  constructor(detail, activeRunId = null, stale = false) {
     super(detail || "Operation conflicts with the thread state.");
     this.name = "ConflictError";
     this.detail = detail;
     this.activeRunId = activeRunId;
+    this.stale = stale;
   }
 }
 
@@ -20,7 +21,7 @@ async function request(path, { method = "GET", body } = {}) {
   const res = await authFetch(`${API}${path}`, init);
   if (res.status === 409) {
     const b = await res.json().catch(() => ({}));
-    throw new ConflictError(b.detail, b.active_run_id ?? null);
+    throw new ConflictError(b.detail, b.active_run_id ?? null, Boolean(b.stale));
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   if (res.status === 204) return null;
@@ -37,6 +38,9 @@ export function mapThreadState(raw) {
     gate: raw.gate ?? null,
     pendingNode: raw.pending_node ?? null,
     sideEffectsPossible: Boolean(raw.side_effects_possible),
+    activeRunId: raw.active_run_id ?? null,
+    historyCutoff: raw.history_cutoff ?? null,
+    lastRunId: raw.last_run?.run_id ?? null,
   };
 }
 
