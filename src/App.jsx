@@ -27,35 +27,35 @@ function AgentApp({ session, onSignOut }) {
   const lastKey = `agent.lastThread.${session.user.id}`;
 
   useEffect(() => {
-    if (initRef.current) return;          // StrictMode zachowuje ref między podwójnym montażem
+    if (initRef.current) return;          // StrictMode keeps the ref across the double mount
     initRef.current = true;
     (async () => {
       try {
         let list = await listThreads();
-        if (!list.length) list = [await createThread("Wątek 1")];
+        if (!list.length) list = [await createThread("Thread 1")];
         setThreads(list);
         setThreadsError(null);
         const last = localStorage.getItem(lastKey);
         setCurrentId(list.some((t) => t.id === last) ? last : list[0].id);
       } catch (e) {
         if (String(e.message).startsWith("HTTP 401")) { onSignOut(); return; }
-        setThreadsError(e.message ?? "Nie udało się pobrać listy wątków.");
+        setThreadsError(e.message ?? "Could not load the thread list.");
       }
     })();
   }, [lastKey, onSignOut]);
 
   useEffect(() => {
-    if (currentId) try { localStorage.setItem(lastKey, currentId); } catch { /* wygoda */ }
+    if (currentId) try { localStorage.setItem(lastKey, currentId); } catch { /* convenience */ }
   }, [currentId, lastKey]);
 
   const newThread = async () => {
-    const t = await createThread(`Wątek ${threads.length + 1}`);
+    const t = await createThread(`Thread ${threads.length + 1}`);
     setThreads((prev) => [t, ...prev]);
     setCurrentId(t.id);
   };
 
   const mainRef = useRef(null);
-  const stickRef = useRef(true);          // czy trzymać się dołu
+  const stickRef = useRef(true);          // keep the view pinned to the bottom
 
   const { options, mismatch } = useConfigOptions();
 
@@ -74,14 +74,14 @@ function AgentApp({ session, onSignOut }) {
   const updateSettings = (patch) => {
     const next = { ...settings, ...patch };
     setSettings(next);
-    try { localStorage.setItem("agent.settings", JSON.stringify(next)); } catch { /* wygoda, nie wymóg */ }
+    try { localStorage.setItem("agent.settings", JSON.stringify(next)); } catch { /* convenience, not a requirement */ }
   };
 
   useEffect(() => {
     const el = mainRef.current;
     if (!el) return;
     const onScroll = () => {
-      // 150 px zapasu — użytkownik "jest przy dole" także tuż nad nim
+      // 150 px slack — the user counts as "at the bottom" when just above it
       stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 150;
     };
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -127,7 +127,7 @@ function AgentApp({ session, onSignOut }) {
           onChange={updateSettings}
           disabled={turnInProgress} 
         />
-        <button className="btn btn--ghost" onClick={onSignOut}>Wyloguj</button>
+        <button className="btn btn--ghost" onClick={onSignOut}>Sign out</button>
       </header>
 
       <main className="app__main" ref={mainRef}>

@@ -27,11 +27,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
-.env.local
-.env*.local
 
-
-# Logi, Tracebacks etc
-.langgraph_api/
+# Local notes
 logs.txt
 _dev-docs/

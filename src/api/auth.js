@@ -6,7 +6,7 @@ async function authHeader() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/** fetch z tokenem. 401 → odśwież sesję → ponów RAZ → drugi 401 → wyloguj. */
+/** fetch with token. 401 → refresh session → retry ONCE → second 401 → sign out. */
 export async function authFetch(url, init = {}) {
   const send = async () =>
     fetch(url, { ...init, headers: { ...(init.headers ?? {}), ...(await authHeader()) } });
@@ -16,6 +16,6 @@ export async function authFetch(url, init = {}) {
 
   const { error } = await supabase.auth.refreshSession();
   if (!error) res = await send();
-  if (res.status === 401) await supabase.auth.signOut();   // → onAuthStateChange → ekran logowania
+  if (res.status === 401) await supabase.auth.signOut();   // → onAuthStateChange → login screen
   return res;
 }

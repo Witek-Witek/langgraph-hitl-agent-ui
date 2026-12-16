@@ -9,18 +9,18 @@ export function LoginPanel({ onSignIn }) {
     e.preventDefault();
     setError(null);
     const { error } = await onSignIn(email, password);
-    if (error) setError("Nieprawidłowy e-mail lub hasło.");
+    if (error) setError("Invalid email or password.");
   };
 
   return (
     <form className="login" onSubmit={submit}>
-      <h1>Logowanie</h1>
+      <h1>Sign in</h1>
       <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-             placeholder="e-mail" autoComplete="username" required />
+             placeholder="email" autoComplete="username" required />
       <input type="password" value={password} onChange={(e) => setPassword(e.target.value)}
-             placeholder="hasło" autoComplete="current-password" required />
+             placeholder="password" autoComplete="current-password" required />
       {error && <div className="login__error">{error}</div>}
-      <button className="btn" type="submit">Zaloguj</button>
+      <button className="btn" type="submit">Sign in</button>
     </form>
   );
 }

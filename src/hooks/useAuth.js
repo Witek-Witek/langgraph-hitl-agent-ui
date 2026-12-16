@@ -11,7 +11,7 @@ export function useAuth() {
       setReady(true);
     });
     const { data } = supabase.auth.onAuthStateChange((_event, s) => {
-      setSession(s);                       // tylko zapis stanu — bez wywołań supabase w callbacku
+      setSession(s);                       // state only — no supabase calls inside this callback
     });
     return () => data.subscription.unsubscribe();
   }, []);
@@ -23,7 +23,7 @@ export function useAuth() {
     await supabase.auth.signOut();
     try {
       localStorage.removeItem("agent.settings");
-    } catch { /* wygoda, nie wymóg */ }
+    } catch { /* convenience, not a requirement */ }
   }, []);
 
   return { session, ready, signIn, signOut };

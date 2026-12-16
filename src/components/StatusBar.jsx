@@ -1,17 +1,17 @@
 import { CLIENT_CONTRACT } from "../hooks/useConfigOptions";
 
 const STATUS_LABEL = {
-  idle: "gotowy",
-  streaming: "agent pracuje",
-  waiting_gate: "czeka na decyzję",
-  pending_execution: "niedokończone wykonanie",
-  error: "błąd",
+  idle: "ready",
+  streaming: "agent working",
+  waiting_gate: "waiting for decision",
+  pending_execution: "unfinished run",
+  error: "error",
 };
 
 const LIVENESS_LABEL = {
-  green: "połączenie aktywne",
-  yellow: "brak odpowiedzi > 30 s",
-  red: "brak odpowiedzi > 60 s",
+  green: "connection active",
+  yellow: "no response > 30 s",
+  red: "no response > 60 s",
 };
 
 export function StatusBar({ status, liveness, error, contractErrors, threadId, onFinish, mismatch }) {
@@ -27,25 +27,25 @@ export function StatusBar({ status, liveness, error, contractErrors, threadId, o
         </span>
       )}
 
-      <span className="statusbar__thread">wątek: {threadId}</span>
+      <span className="statusbar__thread">thread: {threadId}</span>
 
       {status === "pending_execution" && (
-        <button className="btn btn--small" onClick={onFinish}>Dokończ</button>
+        <button className="btn btn--small" onClick={onFinish}>Finish</button>
       )}
 
       {error && <span className="statusbar__error">{error}</span>}
 
       {contractErrors > 0 && (
-        <span className="statusbar__contract" title="Zdarzenia spoza kontraktu — pominięte">
-          kontrakt: {contractErrors}
+        <span className="statusbar__contract" title="Events outside the contract — skipped">
+          contract: {contractErrors}
         </span>
       )}
       {mismatch && (
         <span
           className="statusbar__contract"
-          title={`Klient napisany pod kontrakt ${CLIENT_CONTRACT}, serwer zgłasza ${mismatch}. Część funkcji może działać inaczej.`}
+          title={`Client built for contract ${CLIENT_CONTRACT}, server reports ${mismatch}. Some features may behave differently.`}
         >
-          kontrakt serwera: {mismatch} ≠ {CLIENT_CONTRACT}
+          server contract: {mismatch} ≠ {CLIENT_CONTRACT}
         </span>
       )}
     </div>

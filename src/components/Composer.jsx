@@ -2,9 +2,9 @@ import { useState } from "react";
 import { can } from "../hooks/useAgentSession";
 
 const HINT = {
-  streaming: "Agent odpowiada…",
-  waiting_gate: "Wątek czeka na Twoją decyzję.",
-  pending_execution: "Wątek ma niedokończone wykonanie — dokończ albo zacznij nowy.",
+  streaming: "Agent is responding…",
+  waiting_gate: "The thread is waiting for your decision.",
+  pending_execution: "The thread has an unfinished run — finish it or start a new thread.",
 };
 
 export function Composer({ status, onSend, onAbort }) {
@@ -31,14 +31,14 @@ export function Composer({ status, onSend, onAbort }) {
           }
         }}
         disabled={!enabled}
-        placeholder={enabled ? "Napisz wiadomość…" : HINT[status] ?? ""}
+        placeholder={enabled ? "Type a message…" : HINT[status] ?? ""}
         rows={3}
       />
       {can(status, "abort") ? (
         <button onClick={onAbort} className="btn btn--stop">Stop</button>
       ) : (
         <button onClick={submit} disabled={!enabled || !text.trim()} className="btn">
-          Wyślij
+          Send
         </button>
       )}
     </div>

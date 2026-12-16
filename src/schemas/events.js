@@ -1,5 +1,5 @@
 // Mirror of server/events.py (contract v2.0). Validated against the same
-// recorded fixture as the server models: scripts/contract-test.js.
+// recorded fixture as the server models: tests/contract.test.js.
 import { z } from "zod";
 
 export const CONTRACT_VERSION = "2.0";

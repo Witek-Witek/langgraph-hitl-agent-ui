@@ -52,7 +52,7 @@ export const getThreadState = (id) =>
 export const getHistory = (id) =>
   request(`/threads/${encodeURIComponent(id)}/history`);
 
-const toThread = (t) => ({ id: t.thread_id, label: t.label ?? "Bez nazwy", updatedAt: t.updated_at });
+const toThread = (t) => ({ id: t.thread_id, label: t.label ?? "Untitled", updatedAt: t.updated_at });
 
 export const listThreads = async () => (await request("/threads")).map(toThread);
 export const createThread = async (label) =>

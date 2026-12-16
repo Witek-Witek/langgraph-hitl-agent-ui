@@ -8,12 +8,12 @@ export function GatePanel({ gate, onDecide, disabled }) {
 
   return (
     <div className="gate">
-      <div className="gate__question">{gate.question ?? "Wymagana decyzja."}</div>
+      <div className="gate__question">{gate.question ?? "Decision required."}</div>
 
       <ul className="gate__calls">
         {calls.map((c, i) => (
           <li key={c.id ??`${c.name}-${i}`} className={c.sensitive ? "call call--sensitive" : "call"}>
-            {c.sensitive && <span className="call__mark" title="Operacja wrażliwa">⚠</span>}
+            {c.sensitive && <span className="call__mark" title="Sensitive operation">⚠</span>}
             <code>{c.name}</code>
             <pre className="call__args">{JSON.stringify(c.args ?? {}, null, 2)}</pre>
           </li>
@@ -24,7 +24,7 @@ export function GatePanel({ gate, onDecide, disabled }) {
         className="gate__note"
         value={note}
         onChange={(e) => setNote(e.target.value)}
-        placeholder="Notatka (opcjonalna, dołączana przy odmowie)"
+        placeholder="Note (optional, sent with a rejection)"
         rows={2}
         disabled={disabled}
       />
@@ -35,14 +35,14 @@ export function GatePanel({ gate, onDecide, disabled }) {
           onClick={() => onDecide("approve", note)}
           disabled={disabled}
         >
-          Zatwierdź
+          Approve
         </button>
         <button
           className="btn btn--reject"
           onClick={() => onDecide("reject", note)}
           disabled={disabled}
         >
-          Odrzuć
+          Reject
         </button>
       </div>
     </div>

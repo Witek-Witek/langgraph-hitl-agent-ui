@@ -5,6 +5,7 @@ import { CONTRACT_VERSION, TERMINAL } from "../schemas/events";
 
 
 const newId = () => crypto.randomUUID();
+const sameGate = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 
 const ALLOWED = {
@@ -33,16 +34,16 @@ function rebuildHistory(raw) {
     if (m.role === "tool") {
       pendingTools.push({
         id: m.id ?? newId(),
-        name: m.name ?? "narzędzie",
+        name: m.name ?? "tool",
         args: m.args ?? {},
         status: m.status === "error" ? "error" : "ok",
         result: m.content,
       });
       continue;
     }
-    if (m.role === "ai" && !m.content) continue;      // AIMessage z tool_calls, bez treści
+    if (m.role === "ai" && !m.content) continue;      // AIMessage with tool_calls only, no text
 
-    const msg = { id: newId(), role: m.role, content: m.content };
+    const msg = { id: m.msg_id ?? newId(), role: m.role, content: m.content };
     if (m.role === "ai" && pendingTools.length) {
       msg.toolHistory = pendingTools;
       pendingTools = [];
@@ -72,6 +73,7 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
   const lastRunIdRef = useRef(null);
   const openRef = useRef(null);
   const lastRefreshRef = useRef(0);
+  const runOpRef = useRef(null);
   
 
   useEffect(() => { ctxRef.current = ctx; });          // sync after every render; read only in handlers
@@ -93,7 +95,7 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
   const snapshotTools = useCallback((aiMsgId) => {
     const taken = toolsRef.current.filter((t) => t.status !== "running");
     const kept  = toolsRef.current.filter((t) => t.status === "running");
-    toolsRef.current = kept;          // zaproponowane, jeszcze niewykonane → następna tura
+    toolsRef.current = kept;          // proposed but not yet executed → next turn
     setTools(kept);
     setMessages((prev) =>
       prev.map((m) => (m.id === aiMsgId ? { ...m, toolHistory: taken } : m))
@@ -123,14 +125,14 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
   }, []);
 
 
-  // Wspólna obsługa zdarzeń dla wszystkich operacji uruchamiających graf
+  // Shared event handling for every operation that runs the graph
   const handleEvent = useCallback(({ type, data }, aiMsgId) => {
-    setLastEventAt(Date.now());            // KAŻDE zdarzenie odświeża żywotność
+    setLastEventAt(Date.now());            // EVERY event refreshes liveness
     switch (type) {
       case "token": appendToken(aiMsgId, data.content ?? ""); break;
       case "gate":  snapshotTools(aiMsgId); setGate(data); setStatus("waiting_gate"); break;
       case "done":  snapshotTools(aiMsgId); setStatus("idle"); break;
-      case "error": setError(data.error ?? "nieznany błąd"); setStatus("error"); break;
+      case "error": setError(data.error ?? "unknown error"); setStatus("error"); break;
       case "heartbeat": break;
       case "hello":
         if (data.contract_version !== CONTRACT_VERSION) setContractMismatch(data.contract_version);
@@ -175,7 +177,7 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
     const s = await getThreadState(threadId);
     lastRunIdRef.current = s.lastRunId;
     setStatus(s.status);
-    setGate(s.gate);
+    setGate((prev) => (sameGate(prev, s.gate) ? prev : s.gate));
     return s;
   }, [threadId]);
 
@@ -190,7 +192,7 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
         setError(e.message);
         setStatus("error");
       } catch {
-        setError("Nie udało się odświeżyć stanu wątku.");
+        setError("Could not refresh the thread state.");
         setStatus("error");
       }
     },
@@ -209,11 +211,12 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
           runId, lastEventId: last, signal,
           onEvent: (evt) => {
             if (!isCurrent()) return;              // stale thread: drop
+            
             if (evt.id != null) {
               if (evt.id <= last) return;          // duplicate from replay/live overlap
               last = evt.id;
+              attempt = 0;                         // only logged progress resets the backoff
             }
-            attempt = 0;                           // progress resets the backoff
             if (TERMINAL.has(evt.type)) terminal = evt.type;
             handleEvent(evt, aiMsgId);
           },
@@ -294,16 +297,17 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
         }
       }
       if (isCurrent() && (terminal === "cancelled" || terminal === "interrupted")) {
-        await refreshState().catch(() => {});          // e.g. pending_execution → "Dokończ"
+        await refreshState().catch(() => {});          // e.g. pending_execution → "Finish"
       }
       if (stale && isCurrent()) {
-        await openRef.current();
+        await openRef.current({ refresh: true });
         setError("Conversation was updated in another tab — review and send again.");
       }
     },
     [attach, handleStreamError, updateTools, refreshSnapshots, refreshState]
   );
 
+  useEffect(() => { runOpRef.current = runOperation; }, [runOperation]);
 
   const send = useCallback(
     (text) => {
@@ -351,46 +355,54 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
   }, [status]);
 
 
-  const openThread = useCallback(async () => {
+  const openThread = useCallback(async ({ refresh = false } = {}) => {
     if (!threadId) return;
     const gen = ++genRef.current;
-    abortRef.current?.abort();                       // detach the previous observer
-    busyRef.current = false;                         // the old operation can no longer touch state
+    abortRef.current?.abort();
+    busyRef.current = false;
     try {
-      const s = await getThreadState(threadId);      // 1. CZY coś czeka
+      const s = await getThreadState(threadId);
       if (gen !== genRef.current) return;
+
+      // Focus refresh with nothing new: sync status/gate only, keep the DOM untouched.
+      if (refresh && !s.activeRunId && s.lastRunId === lastRunIdRef.current) {
+        setStatus(s.status);
+        setGate((prev) => (sameGate(prev, s.gate) ? prev : s.gate));
+        return;
+      }
       lastRunIdRef.current = s.lastRunId;
-      setMessages([]);                               // potem resety
-      setTools([]);
+      if (!refresh) setMessages([]);        // only a real thread switch empties the list
+      setTools([]);                         // refresh runs only when idle: tools are always safe to clear
       toolsRef.current = [];
       setError(null);
       setContractErrors(0);
       setStatus(s.status);
-      setGate(s.gate);
+      setGate((prev) => (sameGate(prev, s.gate) ? prev : s.gate));
 
-      const h = await getHistory(threadId);          // 2. historia
+      const h = await getHistory(threadId);          // 2. history
       if (gen !== genRef.current) return;
       const raw = h.messages ?? [];
       const visible = s.activeRunId && s.historyCutoff != null ? raw.slice(0, s.historyCutoff) : raw;
       setMessages(rebuildHistory(visible));
 
-      if (s.activeRunId) runOperation({ runId: s.activeRunId });  // join the live run
+      if (s.activeRunId) runOpRef.current({ runId: s.activeRunId });   // 3. join the live run
     } catch (e) {
       if (gen !== genRef.current) return;
       console.error("openThread failed:", e);
+      if (refresh && e instanceof TypeError) return;  // network failure on refresh: keep the current view
       setError(e.message);
-      setStatus("error");  
+      setStatus("error");
     }
-  }, [threadId, runOperation]);
+  }, [threadId]);
 
   useEffect(() => { openRef.current = openThread; }, [openThread]);
 
   useEffect(() => {
     const refreshIfIdle = () => {
-      if (document.visibilityState !== "visible" || busyRef.current) return;
+      if (document.visibilityState !== "visible" || !navigator.onLine || busyRef.current) return;
       if (Date.now() - lastRefreshRef.current < 300) return;   // focus + visibilitychange fire together
       lastRefreshRef.current = Date.now();
-      openThread();
+      openThread({ refresh: true }); 
     };
     document.addEventListener("visibilitychange", refreshIfIdle);
     window.addEventListener("focus", refreshIfIdle);

@@ -12,7 +12,7 @@ function ToolHistory({ tools }) {
   return (
     <div className="tool-history">
       <button className="link" onClick={() => setOpen((v) => !v)}>
-        {open ? "▾" : "▸"} narzędzia ({tools.length})
+        {open ? "▾" : "▸"} tools ({tools.length})
       </button>
       {open && (
         <ul>
