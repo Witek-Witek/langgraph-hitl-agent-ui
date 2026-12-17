@@ -7,7 +7,9 @@ The backend lives in **[langgraph-hitl-agent](https://github.com/Witek-Witek/lan
 ## Features
 
 - **Resumable streaming.** Sending a message starts a run on the server and returns its `run_id`; the client then follows the run's stream. If the connection drops, it reconnects with `Last-Event-ID` and exponential backoff and drops duplicates by event id, so the answer continues where it stopped.
-- **Join instead of fail.** Opening a thread with a run in progress, or sending from a second tab while a run is active, joins the existing run instead of showing an error. Returning to a tab refreshes the thread state.
+- **Join instead of fail.** Opening a thread with a run in progress, or sending from a second tab while a run is active, joins the existing run instead of showing an error.
+- **Refresh on focus.** Focusing the window or returning to the tab reloads the thread and joins a run in progress.
+- **Stale-view protection.** Every write carries the id of the last run the client has seen. If another tab changed the thread in the meantime, the server rejects the write, the thread reloads, and unsent text is put back in the composer.
 - **Stop.** Cancels the run on the server; the stream ends with `cancelled`.
 - **Validated events.** Every event is checked against zod schemas that mirror the server's Pydantic contract. Invalid events are skipped and counted, and the UI keeps working.
 - **Approval panel** showing the pending tool calls and their arguments exactly as the server will execute them.
@@ -26,10 +28,10 @@ The session hook runs a small state machine; each state allows only certain acti
 
 | State | Allowed action | Entered on |
 |---|---|---|
-| `idle` | send | `done`, `cancelled`, or an idle thread on open |
+| `idle` | send | `done`, or an idle thread on open |
 | `streaming` | stop | starting or joining a run |
 | `waiting_gate` | approve / reject | `gate` event, or a pending approval on open |
-| `pending_execution` | finish | a run interrupted by a server restart |
+| `pending_execution` | finish | a run cancelled by the user or cut off by a server restart |
 | `error` | send | `error` event, network failure |
 
 Rules the client follows:
@@ -39,6 +41,7 @@ Rules the client follows:
 - When opening a thread, state is fetched **before** history, so a pending approval or an active run is known before the UI looks ready. History is cut at the run's start, and the active run is replayed from its first event.
 - A `409` with `active_run_id` joins that run; a `409` marked `stale` reloads the thread; any other `409` refreshes the thread state. None of them is retried blindly.
 - Runs are started only by user actions, never from `useEffect`, so React StrictMode cannot send a turn twice. Effects may only *join* a run that already exists.
+- Each thread opening starts a new generation; callbacks from an earlier generation are ignored, so switching threads mid-stream cannot leak events into the new thread.
 - The app tree is keyed by user id, so switching accounts discards all in-memory state.
 
 ## Project layout
@@ -69,6 +72,7 @@ The backend must list `http://localhost:5173` in `CORS_ORIGINS`.
 
 - Messages are rendered as plain text, without Markdown.
 - Threads can be created and switched; renaming and deleting exist in the API but not yet in the UI.
+- Idle tabs are not synced live. A tab picks up changes from other tabs when it gets focus, and a write from an outdated view is rejected rather than applied.
 
 ## Development
 
