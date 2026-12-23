@@ -133,6 +133,7 @@ function AgentApp({ session, onSignOut }) {
       <main className="app__main" ref={mainRef}>
         <MessageList messages={s.messages} liveTools={s.tools}/>
         <GatePanel
+          key={s.gate?.calls?.map((c) => c.id).join("|")}
           gate={s.gate}
           onDecide={s.decide}
           disabled={!can(s.status, "decide")}

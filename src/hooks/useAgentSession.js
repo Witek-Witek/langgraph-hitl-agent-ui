@@ -74,9 +74,12 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
   const openRef = useRef(null);
   const lastRefreshRef = useRef(0);
   const runOpRef = useRef(null);
+  const channelRef = useRef(null);
+  const gateCallsRef = useRef([]);
   
 
-  useEffect(() => { ctxRef.current = ctx; });          // sync after every render; read only in handlers
+  useEffect(() => { ctxRef.current = ctx; });  
+  useEffect(() => { if (gate) gateCallsRef.current = gate.calls ?? []; }, [gate]);
 
 
   useEffect(() => {
@@ -157,7 +160,14 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
           const i = data.id
             ? prev.findIndex((t) => t.id === data.id)
             : prev.findIndex((t) => t.name === data.name && t.status === "running");
-          if (i === -1) return prev;
+          if (i === -1) {
+            // Joined a resumed run: its tool_start was sent before the gate, in another run.
+            const args = gateCallsRef.current.find((c) => c.id === data.id)?.args ?? {};
+            return [...prev, {
+              id: data.id, name: data.name, args,
+              status: data.status === "error" ? "error" : "ok", result: data.result,
+            }];
+          }
           const next = [...prev];
           next[i] = {
             ...next[i],
@@ -201,7 +211,7 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
 
 
   /** Follow a run until a terminal event; reconnect with Last-Event-ID; dedup by seq. */
-  const attach = useCallback(async (runId, aiMsgId, signal, isCurrent) => {
+  const attach = useCallback(async (runId, aiMsgId, signal, isCurrent, onFirstEvent) => {
     let last = 0;
     let attempt = 0;
     while (!signal.aborted) {
@@ -214,6 +224,7 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
             
             if (evt.id != null) {
               if (evt.id <= last) return;          // duplicate from replay/live overlap
+              if (last === 0) onFirstEvent?.();    // the run is live and its input is persisted
               last = evt.id;
               attempt = 0;                         // only logged progress resets the backoff
             }
@@ -258,21 +269,14 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
       try {
         let runId = joinRunId;
         if (!runId) {
-          try {
-            runId = await startRun(path, { ...body, ...ctxRef.current });
-            onSettled?.(true);                                                      // our message was accepted
-          } catch (e) {
-            if (!(e instanceof ConflictError && e.activeRunId)) throw e;
-            // Another tab started a run on this thread: our message was not accepted; join theirs.
-            if (userMsg) setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
-            onSettled?.(false);                                                      // not accepted: joining another tab's run
-            runId = e.activeRunId;
-          }
+          runId = await startRun(path, { ...body, ...ctxRef.current });
+          onSettled?.(true);
         }
         accepted = true;
         runIdRef.current = runId;
         lastRunIdRef.current = runId;
-        terminal = await attach(runId, aiMsg.id, controller.signal, isCurrent);
+        terminal = await attach(runId, aiMsg.id, controller.signal, isCurrent,
+          joinRunId ? undefined : () => channelRef.current?.postMessage({ threadId }));
       } catch (e) {
         if (!accepted) onSettled?.(false);           // stale, network error, guard 409
         if (!isCurrent()) return;
@@ -280,7 +284,8 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
           const ids = [userMsg?.id, aiMsg.id].filter(Boolean);
           setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
         }
-        if (e instanceof ConflictError && e.stale) stale = true;
+        // Another tab changed the thread or is running on it: reload history, then join.
+        if (e instanceof ConflictError && (e.stale || e.activeRunId)) stale = true;
         else await handleStreamError(e);
       } finally {
         if (isCurrent()) {
@@ -304,7 +309,7 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
         setError("Conversation was updated in another tab — review and send again.");
       }
     },
-    [attach, handleStreamError, updateTools, refreshSnapshots, refreshState]
+    [threadId, attach, handleStreamError, updateTools, refreshSnapshots, refreshState]
   );
 
   useEffect(() => { runOpRef.current = runOperation; }, [runOperation]);
@@ -325,23 +330,38 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
     },
     [status, threadId, runOperation]
   );
-
-
+ 
+  
   const decide = useCallback(
     (action, note) => {
       if (!can(status, "decide")) return;
+      updateTools((prev) => {
+        const known = new Set(prev.map((t) => t.id));
+        const missing = (gate?.calls ?? [])
+          .filter((c) => !known.has(c.id))
+          .map((c) => ({
+            id: c.id, name: c.name, args: c.args ?? {}, status: "unresolved", result: null,
+          }));
+        return missing.length ? [...prev, ...missing] : prev;
+      });
       return runOperation({
         path: `/threads/${encodeURIComponent(threadId)}/resume`,
         body: { action, note: note || null, expected_last_run_id: lastRunIdRef.current },
       });
     },
-    [status, threadId, runOperation]
-  );  
-  
-  
-  const finish = useCallback(() => {
-    if (!can(status, "finish")) return;
-    return runOperation({ 
+    [status, threadId, gate, runOperation, updateTools]
+  );
+
+
+  const finish = useCallback(async () => {
+    if (!can(status, "finish") || busyRef.current) return;
+    // The stopped run's partial text was never saved and will be generated again:
+    // go back to the persisted history first.
+    const gen = genRef.current;
+    const h = await getHistory(threadId).catch(() => null);
+    if (gen !== genRef.current || busyRef.current) return;
+    if (h) setMessages(rebuildHistory(h.messages ?? []));
+    return runOperation({
       path: `/threads/${encodeURIComponent(threadId)}/finish`,
       body: { expected_last_run_id: lastRunIdRef.current },
     });
@@ -360,10 +380,12 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
     const gen = ++genRef.current;
     abortRef.current?.abort();
     busyRef.current = false;
+    const runBefore = lastRunIdRef.current;
     try {
       const s = await getThreadState(threadId);
       if (gen !== genRef.current) return;
-
+      // An operation started while /state was in flight: this snapshot is outdated.
+      if (refresh && (busyRef.current || lastRunIdRef.current !== runBefore)) return;
       // Focus refresh with nothing new: sync status/gate only, keep the DOM untouched.
       if (refresh && !s.activeRunId && s.lastRunId === lastRunIdRef.current) {
         setStatus(s.status);
@@ -411,6 +433,17 @@ export function useAgentSession(threadId, ctx = { profile: "", persona: "" }) {
       window.removeEventListener("focus", refreshIfIdle);
     };
   }, [openThread]);
+
+  useEffect(() => {
+    // Another window started a run on this thread: join it without waiting for focus.
+    const ch = new BroadcastChannel("agent.runs");
+    channelRef.current = ch;
+    ch.onmessage = (e) => {
+      if (e.data?.threadId !== threadId || document.visibilityState !== "visible" || busyRef.current) return;
+      openThread({ refresh: true });
+    };
+    return () => { ch.close(); channelRef.current = null; };
+  }, [threadId, openThread]);
 
   useEffect(() => () => abortRef.current?.abort(), []);   // unmount: detach, don't cancel
 
